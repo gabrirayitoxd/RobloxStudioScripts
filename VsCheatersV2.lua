@@ -1,6 +1,7 @@
 -- Rivals Ragebot | Xeno
--- TP + head lock + aggressive 0.02s fire
--- PC: Z toggle | Mobile: on-screen button
+-- TP + forced head lock + 0.02s fire + death jump spam
+-- PC: Z | Mobile: button
+-- Stronger aim: ignores look direction, always locks head even if target is behind
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -17,9 +18,16 @@ local behindOffset = 2.6
 local heightOffset = 0.4
 local fireInterval = 0.02
 
+-- aim strength
+local maxAimDistance = 450          -- how far it will still lock + shoot
+local forceCameraEveryFrame = true  -- hard lock every Heartbeat
+local silentExtra = true            -- also nudge camera origin slightly toward target for better hitreg
+
 local lastFire = 0
 local side = 1
 local reloading = false
+local isDead = false
+local jumpSpamConn = nil
 
 local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 
@@ -45,7 +53,7 @@ local function getClosest()
             local head = plr.Character:FindFirstChild("Head")
             if root and head then
                 local dist = (root.Position - myRoot.Position).Magnitude
-                if dist < closestDist then
+                if dist < closestDist and dist <= maxAimDistance then
                     closestDist = dist
                     closest = plr
                 end
@@ -84,6 +92,49 @@ local function fireOnce()
     VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 0)
 end
 
+local function spamJump(state)
+    if jumpSpamConn then
+        jumpSpamConn:Disconnect()
+        jumpSpamConn = nil
+    end
+    if not state then return end
+
+    jumpSpamConn = RunService.Heartbeat:Connect(function()
+        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+        task.wait(0.05)
+        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+    end)
+end
+
+local function onCharacter(char)
+    isDead = false
+    spamJump(false)
+
+    local hum = char:WaitForChild("Humanoid", 8)
+    if not hum then return end
+
+    hum.Died:Connect(function()
+        isDead = true
+        spamJump(true) -- start space spam on death
+    end)
+
+    -- also catch health-based death in case Died is delayed
+    hum.HealthChanged:Connect(function(h)
+        if h <= 0 and not isDead then
+            isDead = true
+            spamJump(true)
+        elseif h > 0 and isDead then
+            isDead = false
+            spamJump(false)
+        end
+    end)
+end
+
+if LocalPlayer.Character then
+    onCharacter(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(onCharacter)
+
 local function updateButtonVisual(btn)
     if enabled then
         btn.BackgroundColor3 = Color3.fromRGB(40, 180, 80)
@@ -94,7 +145,6 @@ local function updateButtonVisual(btn)
     end
 end
 
--- mobile / touch toggle button
 if isMobile then
     local gui = Instance.new("ScreenGui")
     gui.Name = "RagebotToggle"
@@ -105,8 +155,7 @@ if isMobile then
     local btn = Instance.new("TextButton")
     btn.Name = "Toggle"
     btn.Size = UDim2.new(0, 140, 0, 48)
-    btn.Position = UDim2.new(1, -160, 0.5, -24) -- right side, mid height
-    btn.AnchorPoint = Vector2.new(0, 0)
+    btn.Position = UDim2.new(1, -160, 0.5, -24)
     btn.BackgroundColor3 = Color3.fromRGB(40, 180, 80)
     btn.TextColor3 = Color3.fromRGB(255, 255, 255)
     btn.Font = Enum.Font.GothamBold
@@ -132,7 +181,6 @@ if isMobile then
         print("[Ragebot]", enabled and "ON" or "OFF")
     end)
 
-    -- keep visual in sync if something else flips state
     task.spawn(function()
         while gui.Parent do
             updateButtonVisual(btn)
@@ -142,7 +190,7 @@ if isMobile then
 end
 
 RunService.Heartbeat:Connect(function()
-    if not enabled then return end
+    if not enabled or isDead then return end
 
     local target = getClosest()
     if not target or not target.Character then return end
@@ -162,10 +210,22 @@ RunService.Heartbeat:Connect(function()
         reloading = false
     end
 
+    -- TP behind (or in front if flipped)
     local offsetZ = behindOffset * side
     myChar.HumanoidRootPart.CFrame = enemyRoot.CFrame * CFrame.new(0, heightOffset, offsetZ)
 
-    Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, enemyHead.Position)
+    -- hard head lock every frame — works even if you were looking the opposite way
+    if forceCameraEveryFrame then
+        local camPos = Camera.CFrame.Position
+        if silentExtra then
+            -- pull camera origin a bit closer / toward head for better bullet registration
+            local toHead = (enemyHead.Position - camPos)
+            if toHead.Magnitude > 1 then
+                camPos = camPos + toHead.Unit * math.min(2.5, toHead.Magnitude * 0.15)
+            end
+        end
+        Camera.CFrame = CFrame.lookAt(camPos, enemyHead.Position)
+    end
 
     local now = tick()
     if now - lastFire >= fireInterval then
@@ -174,7 +234,6 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
--- keyboard still works on PC / hybrid
 UserInputService.InputBegan:Connect(function(input, gpe)
     if gpe then return end
     if input.KeyCode == toggleKey then
@@ -183,4 +242,4 @@ UserInputService.InputBegan:Connect(function(input, gpe)
     end
 end)
 
-print("[Ragebot] loaded | Z (PC) / button (mobile)")
+print("[Ragebot] loaded | Z / button | death = Space spam | hard head lock")
